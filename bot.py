@@ -4,6 +4,7 @@ import http.server
 import os
 import socketserver
 import threading
+from typing import Dict, Optional, Set
 import yt_dlp
 from telegram import (
     BotCommand,
@@ -28,10 +29,10 @@ DOWNLOAD_DIR = "downloads"
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 # عدّاد المستخدمين الفريدين في الذاكرة فقط (بدون حفظ أي أسماء أو روابط)
-unique_users: set[int] = set()
+unique_users: Set[int] = set()
 
 # تتبع مهام التحميل الجارية لكل مستخدم لإلغائها عبر /stop
-active_tasks: dict[int, asyncio.Task] = {}
+active_tasks: Dict[int, asyncio.Task] = {}
 
 
 class HealthCheckHandler(http.server.SimpleHTTPRequestHandler):
@@ -88,7 +89,7 @@ async def run_download_task(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     user_id = user.id
 
     status_msg = await context.bot.send_message(chat_id=chat_id, text="جاري التحميل...")
-    filepath: str | None = None
+    filepath: Optional[str] = None
 
     try:
         loop = asyncio.get_running_loop()
@@ -229,4 +230,11 @@ def main() -> None:
     app.add_handler(CommandHandler("stop", stop_command))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("stats", stats_command))
-    app.add_handler(CallbackQueryHandler(stats_
+    app.add_handler(CallbackQueryHandler(stats_callback, pattern="^show_stats$"))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+
+    app.run_polling(drop_pending_updates=True)
+
+
+if __name__ == "__main__":
+    main()
