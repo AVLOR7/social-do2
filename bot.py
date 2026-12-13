@@ -140,10 +140,14 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         unique_users.add(update.effective_user.id)
 
     await update.message.reply_text(
-        "الأوامر المتاحة:\n"
-        "/start - بدء الاستخدام\n"
-        "/stop - إلغاء التحميل الحالي\n"
-        "/help - عرض المساعدة"
+        "طريقة الاستخدام:\n"
+        "1. انسخ رابط الفيديو العام من المنصة.\n"
+        "2. أرسله هنا في المحادثة مباشرة.\n"
+        "3. انتظر لحظات حتى يتم التحميل والإرسال.\n\n"
+        "ملاحظات:\n"
+        "- الحد الأقصى لحجم الفيديو 50 ميجابايت.\n"
+        "- لإلغاء التحميل الحالي استخدم الأمر /stop\n"
+        "- للتواصل: @QQLLLQQQ"
     )
 
 
