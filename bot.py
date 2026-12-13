@@ -1,184 +1,232 @@
-import os
 import asyncio
+import glob
+import http.server
+import os
+import socketserver
 import threading
-import logging
-from http.server import HTTPServer, BaseHTTPRequestHandler
 import yt_dlp
-from telegram import Update, BotCommand
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Update,
+)
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
 
-logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+PORT = int(os.getenv("PORT", "10000"))
+ADMIN_ID = int(os.getenv("ADMIN_ID", "6037861631"))
 
-TOKEN = "8575028616:AAGOQ44lQN8f7die3C7Ax9D01xpa_3ZxVjo"
-COOKIES_PATH = "/tmp/cookies.txt"
+DOWNLOAD_DIR = "downloads"
+os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
-# لتتبع المهام الجارية لكل مستخدم حتى يتمكن من إيقافها بـ /stop
-active_tasks = {}
+# عدّاد المستخدمين الفريدين في الذاكرة فقط (بدون حفظ أي أسماء أو روابط)
+unique_users: set[int] = set()
+
+# تتبع مهام التحميل الجارية لكل مستخدم لإلغائها عبر /stop
+active_tasks: dict[int, asyncio.Task] = {}
 
 
-class HealthCheckHandler(BaseHTTPRequestHandler):
+class HealthCheckHandler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
+        self.send_header("Content-type", "text/plain; charset=utf-8")
         self.end_headers()
-        self.wfile.write(b"Social Do Bot is Running!")
+        self.wfile.write(b"OK")
 
     def log_message(self, format, *args):
-        pass
+        return
 
 
-def run_health_server():
-    port = int(os.environ.get("PORT", 8000))
-    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
-    server.serve_forever()
+def start_health_server() -> None:
+    server = socketserver.TCPServer(("0.0.0.0", PORT), HealthCheckHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
 
 
-def prepare_cookies_file():
-    cookies_env = os.environ.get("YTDLP_COOKIES")
-    if cookies_env and cookies_env.strip():
-        with open(COOKIES_PATH, "w", encoding="utf-8") as f:
-            f.write(cookies_env)
-        return COOKIES_PATH
-    return None
-
-
-async def post_init(application: Application):
-    commands = [
-        BotCommand("start", "بدء البوت وعرض رسالة الترحيب"),
-        BotCommand("stop", "إيقاف التحميل الحالي"),
-        BotCommand("help", "المساعدة والمنصات المدعومة"),
-    ]
-    await application.bot.set_my_commands(commands)
-
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    welcome_text = (
-        "أهلاً بك في بوت Social Do 🎬\n\n"
-        "أرسل لي رابط الفيديو من (تيك توك، إنستقرام، أو X) وسأقوم بتحميله لك فوراً.\n\n"
-        "لإيقاف أي تحميل جاري اضغط /stop\n"
-        "للتواصل والدعم: @QQLLLQQQ"
-    )
-    await update.message.reply_text(welcome_text)
-
-
-async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    help_text = (
-        "طريقة الاستخدام:\n"
-        "1. انسخ رابط الفيديو العام من المنصة.\n"
-        "2. أرسله هنا في المحادثة مباشرة.\n"
-        "3. انتظر لحظات حتى يتم التحميل والإرسال.\n\n"
-        "ملاحظات:\n"
-        "• الحد الأقصى لحجم الفيديو 50 ميجابايت.\n"
-        "• لإلغاء التحميل الحالي استخدم الأمر /stop\n"
-        "• للتواصل: @QQLLLQQQ"
-    )
-    await update.message.reply_text(help_text)
-
-
-async def stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id = update.effective_chat.id
-    task_info = active_tasks.get(chat_id)
-
-    if task_info:
-        task_info["cancelled"] = True
-        file_path = task_info.get("file_path")
-        if file_path and os.path.exists(file_path):
-            try:
+def cleanup_user_files(user_id: int) -> None:
+    pattern = os.path.join(DOWNLOAD_DIR, f"{user_id}_*")
+    for file_path in glob.glob(pattern):
+        try:
+            if os.path.isfile(file_path):
                 os.remove(file_path)
-            except Exception:
-                pass
-        active_tasks.pop(chat_id, None)
-        await update.message.reply_text("تم إيقاف العملية الحالية بنجاح 🛑\nيمكنك إرسال رابط جديد أو الضغط على /start.")
-    else:
-        await update.message.reply_text("لا يوجد تحميل جاري حالياً لإيقافه.\nأرسل رابطاً للبدء أو اضغط /start.")
+        except OSError:
+            pass
 
 
-def run_ydl_download(url: str, ydl_opts: dict):
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
-
-
-async def download_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    url = update.message.text.strip()
-    if not url.startswith(("http://", "https://")):
-        await update.message.reply_text("الرجاء إرسال رابط صحيح يبدأ بـ http أو https.")
-        return
-
-    chat_id = update.effective_chat.id
-    if chat_id in active_tasks:
-        await update.message.reply_text("لديك تحميل جاري بالفعل ⏳\nانتظر انتهاءه أو أرسل /stop لإلغائه أولاً.")
-        return
-
-    status_msg = await update.message.reply_text("جاري التحميل والمعالجة... ⏳\n(للإلغاء أرسل /stop)")
-    file_path = f"video_{chat_id}_{update.message.message_id}.mp4"
-    cookie_file = prepare_cookies_file()
-
-    active_tasks[chat_id] = {"cancelled": False, "file_path": file_path}
-
+def download_media_sync(url: str, user_id: int) -> str:
+    output_template = os.path.join(DOWNLOAD_DIR, f"{user_id}_%(id)s.%(ext)s")
     ydl_opts = {
-        "format": "bestvideo*+bestaudio/best",
-        "outtmpl": file_path,
-        "merge_output_format": "mp4",
+        "outtmpl": output_template,
+        "format": "best[ext=mp4]/best",
         "noplaylist": True,
         "quiet": True,
-        "max_filesize": 48 * 1024 * 1024,
+        "no_warnings": True,
+        "max_filesize": 50 * 1024 * 1024,
     }
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        filepath = ydl.prepare_filename(info)
+        if not os.path.exists(filepath):
+            base, _ = os.path.splitext(filepath)
+            matches = glob.glob(f"{base}.*")
+            if matches:
+                filepath = matches[0]
+        return filepath
 
-    if cookie_file:
-        ydl_opts["cookiefile"] = cookie_file
+
+async def run_download_task(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str) -> None:
+    user = update.effective_user
+    chat_id = update.effective_chat.id
+    user_id = user.id
+
+    status_msg = await context.bot.send_message(chat_id=chat_id, text="جاري التحميل...")
+    filepath: str | None = None
 
     try:
-        await asyncio.to_thread(run_ydl_download, url, ydl_opts)
+        loop = asyncio.get_running_loop()
+        filepath = await loop.run_in_executor(None, download_media_sync, url, user_id)
 
-        if active_tasks.get(chat_id, {}).get("cancelled"):
+        if not filepath or not os.path.exists(filepath):
+            await status_msg.edit_text("تعذر إتمام التحميل.")
             return
 
-        if os.path.exists(file_path):
-            await status_msg.edit_text("جاري الإرسال... 🚀")
-            with open(file_path, "rb") as video:
-                await update.message.reply_video(
-                    video=video,
-                    caption="تم التحميل بواسطة بوت Social Do ✅\n@QQLLLQQQ"
-                )
-            await status_msg.delete()
-        else:
-            await status_msg.edit_text(
-                "تعذر تحميل الفيديو. قد يكون حجمه أكبر من 50 ميجا أو الرابط خاص."
+        await status_msg.edit_text("جاري الإرسال...")
+        with open(filepath, "rb") as media_file:
+            await context.bot.send_video(
+                chat_id=chat_id,
+                video=media_file,
+                supports_streaming=True,
             )
+        await status_msg.delete()
 
-    except Exception as e:
-        if not active_tasks.get(chat_id, {}).get("cancelled"):
-            logging.error(f"Error: {e}")
-            await status_msg.edit_text(
-                "تعذر إتمام التحميل حالياً. تأكد أن الرابط صحيح وعام (غير خاص)، وقد تكون هناك قيود مؤقتة من المنصة."
-            )
+    except asyncio.CancelledError:
+        try:
+            await status_msg.edit_text("تم إيقاف التحميل.")
+        except Exception:
+            pass
+        raise
+
+    except Exception:
+        try:
+            await status_msg.edit_text("حدث خطأ أثناء التحميل أو أن الملف أكبر من الحد المسموح.")
+        except Exception:
+            pass
 
     finally:
-        active_tasks.pop(chat_id, None)
-        if os.path.exists(file_path):
-            os.remove(file_path)
-        if cookie_file and os.path.exists(cookie_file):
-            os.remove(cookie_file)
+        cleanup_user_files(user_id)
+        active_tasks.pop(user_id, None)
 
 
-def main():
-    threading.Thread(target=run_health_server, daemon=True).start()
-    app = (
-        Application.builder()
-        .token(TOKEN)
-        .post_init(post_init)
-        .read_timeout(30)
-        .write_timeout(30)
-        .connect_timeout(30)
-        .pool_timeout(30)
-        .build()
+async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user:
+        unique_users.add(update.effective_user.id)
+
+    await update.message.reply_text(
+        "أهلاً بك. أرسل رابط المقطع لتحميله مباشرة، ولا يتم حفظ روابطك أو بياناتك."
     )
-    app.add_handler(CommandHandler("start", start))
+
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user:
+        unique_users.add(update.effective_user.id)
+
+    await update.message.reply_text(
+        "الأوامر المتاحة:\n"
+        "/start - بدء الاستخدام\n"
+        "/stop - إلغاء التحميل الحالي\n"
+        "/help - عرض المساعدة"
+    )
+
+
+async def stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if not user:
+        return
+    unique_users.add(user.id)
+
+    task = active_tasks.get(user.id)
+    if task and not task.done():
+        task.cancel()
+    else:
+        cleanup_user_files(user.id)
+        await update.message.reply_text("لا يوجد تحميل جارٍ حالياً.")
+
+
+async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if not user or user.id != ADMIN_ID:
+        return
+
+    unique_users.add(user.id)
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("Stats", callback_data="show_stats")]
+    ])
+    await update.message.reply_text("لوحة المالك:", reply_markup=keyboard)
+
+
+async def stats_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if not query:
+        return
+
+    user = query.from_user
+    if not user or user.id != ADMIN_ID:
+        await query.answer("غير متاح", show_alert=False)
+        return
+
+    await query.answer()
+    await query.edit_message_text(
+        text=f"عدد المستخدمين الفريدين: {len(unique_users)}"
+    )
+
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.message.text or not update.effective_user:
+        return
+
+    user_id = update.effective_user.id
+    unique_users.add(user_id)
+
+    text = update.message.text.strip()
+    if not (text.startswith("http://") or text.startswith("https://")):
+        await update.message.reply_text("أرسل رابطاً صحيحاً يبدأ بـ http:// أو https://.")
+        return
+
+    existing_task = active_tasks.get(user_id)
+    if existing_task and not existing_task.done():
+        await update.message.reply_text("لديك تحميل قيد التنفيذ حالياً. استخدم /stop لإلغائه أولاً.")
+        return
+
+    task = asyncio.create_task(run_download_task(update, context, text))
+    active_tasks[user_id] = task
+
+
+async def post_init(application: Application) -> None:
+    await application.bot.set_my_commands([
+        BotCommand("start", "بدء الاستخدام"),
+        BotCommand("stop", "إلغاء التحميل الحالي"),
+        BotCommand("help", "المساعدة"),
+    ])
+
+
+def main() -> None:
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN غير مضبوط في متغيرات البيئة.")
+
+    start_health_server()
+
+    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
+
+    app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("stop", stop_command))
     app.add_handler(CommandHandler("help", help_command))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, download_video))
-    print("البوت يعمل الآن...")
-    app.run_polling()
-
-
-if __name__ == "__main__":
-    main()
+    app.add_handler(CommandHandler("stats", stats_command))
+    app.add_handler(CallbackQueryHandler(stats_
