@@ -12,7 +12,7 @@ TOKEN = "8575028616:AAGOQ44lQN8f7die3C7Ax9D01xpa_3ZxVjo"
 COOKIES_PATH = "/tmp/cookies.txt"
 
 
-# خادم صغير لإبقاء سيرفر الاستضافة نشطاً
+# خادم صغير لإبقاء السيرفر نشطاً
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -58,7 +58,7 @@ async def download_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     cookie_file = prepare_cookies_file()
 
     ydl_opts = {
-        "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "format": "bestvideo*+bestaudio/best",
         "outtmpl": file_path,
         "merge_output_format": "mp4",
         "noplaylist": True,
@@ -82,11 +82,15 @@ async def download_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             await status_msg.delete()
         else:
-            await status_msg.edit_text("تعذر تحميل الفيديو. قد يكون حجمه أكبر من 50 ميجا أو الرابط خاص.")
+            await status_msg.edit_text(
+                "تعذر تحميل الفيديو. قد يكون حجمه أكبر من 50 ميجا أو الرابط خاص."
+            )
 
     except Exception as e:
         logging.error(f"Error: {e}")
-        await status_msg.edit_text("حدث خطأ أثناء التحميل. تأكد من أن الرابط عام وصحيح.")
+        await status_msg.edit_text(
+            "تعذر إتمام التحميل حالياً. تأكد أن الرابط صحيح وعام (غير خاص)، وقد تكون هناك قيود مؤقتة من المنصة."
+        )
 
     finally:
         if os.path.exists(file_path):
@@ -97,7 +101,15 @@ async def download_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    app = Application.builder().token(TOKEN).build()
+    app = (
+        Application.builder()
+        .token(TOKEN)
+        .read_timeout(30)
+        .write_timeout(30)
+        .connect_timeout(30)
+        .pool_timeout(30)
+        .build()
+    )
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, download_video))
     print("البوت يعمل الآن...")
