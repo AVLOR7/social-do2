@@ -28,7 +28,7 @@ ADMIN_ID = int(os.getenv("ADMIN_ID", "6037861631"))
 DOWNLOAD_DIR = "downloads"
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
-# عدّاد المستخدمين الفريدين في الذاكرة فقط (بدون حفظ أي أسماء أو روابط)
+# عدّاد المستخدمين الفريدين في الذاكرة فقط
 unique_users: Set[int] = set()
 
 # تتبع مهام التحميل الجارية لكل مستخدم لإلغائها عبر /stop
@@ -131,7 +131,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         unique_users.add(update.effective_user.id)
 
     await update.message.reply_text(
-        "أهلاً بك. أرسل رابط المقطع لتحميله مباشرة، ولا يتم حفظ روابطك أو بياناتك."
+        "أهلاً بك، أرسل رابط المقطع لتحميله مباشرة."
     )
 
 
