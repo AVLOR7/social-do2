@@ -1,3 +1,4 @@
 python-telegram-bot
 yt-dlp[default,curl-cffi]
 yt-dlp-ejs
+yt-dlp 2026.12.12
